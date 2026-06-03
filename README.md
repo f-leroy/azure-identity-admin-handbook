@@ -12,7 +12,9 @@
 
 A focused, opinionated handbook for the people who actually run Microsoft Entra ID at production scale. No theory, no marketing — just the patterns, runbooks, and checklists that survive contact with reality.
 
-Every recommendation here maps to a real operational question:
+**Start here** → [`00-quickstart.md`](00-quickstart.md) gives the 5-phase rollout sequencing for a new or existing tenant.
+
+Every other chapter answers a specific operational question:
 
 - **Is my Conditional Access posture defensible?** → [`01-conditional-access-baseline.md`](01-conditional-access-baseline.md)
 - **Can my privileged access pass an audit?** → [`02-pim-playbook.md`](02-pim-playbook.md)
@@ -42,6 +44,7 @@ Every recommendation here maps to a real operational question:
 
 | # | Document | What it answers |
 |---|---|---|
+| 00 | [Quick Start Checklist](00-quickstart.md) | The 5-phase rollout sequencing — what to ship on day 1 / 3 / 7 / 14 / 30 |
 | 01 | [Conditional Access Baseline](01-conditional-access-baseline.md) | The 15 policies every production tenant should ship |
 | 02 | [PIM Playbook](02-pim-playbook.md) | Eligible vs Active, MFA-on-activation, audit, common traps |
 | 03 | [Incident Runbooks](03-incident-runbooks.md) | AiTM, token theft, consent phishing, service principal abuse |
