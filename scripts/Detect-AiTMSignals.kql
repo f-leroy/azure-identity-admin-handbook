@@ -1,0 +1,93 @@
+// ============================================================================
+// Detect-AiTMSignals.kql
+// ----------------------------------------------------------------------------
+// Hunting query for Adversary-in-the-Middle (AiTM) token theft patterns in
+// Microsoft Entra ID. Designed for Microsoft Sentinel / Log Analytics.
+//
+// Surfaces successful sign-ins where the same UPN was used from two distant
+// IPs within a short window AND with different user-agent strings — the
+// canonical signature of a token issued to the victim and replayed from the
+// attacker infrastructure.
+//
+// Tune `window` and `IPDistanceKM` for your environment. False positives
+// commonly come from corporate VPN egress changes and load-balanced auth
+// gateways — exclude those IP ranges via a watchlist.
+//
+// Companion handbook chapter: ../03-incident-runbooks.md (Runbook 1)
+// License: MIT
+// ============================================================================
+
+let window = 10m;
+let minIPDistanceKM = 500.0;
+// (Optional) Watchlist of known-good egress IPs (VPN, gateways) — exclude
+// let WatchlistKnownEgress = _GetWatchlist('KnownEgressIPs') | project IPAddress;
+SigninLogs
+| where TimeGenerated > ago(24h)
+| where ResultType == 0
+| where AppDisplayName !in ("Microsoft Authentication Broker", "Microsoft Account Controls")
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| extend City = tostring(LocationDetails.city)
+| extend Lat = todouble(LocationDetails.geoCoordinates.latitude)
+| extend Lon = todouble(LocationDetails.geoCoordinates.longitude)
+// | where IPAddress !in (WatchlistKnownEgress)
+| project TimeGenerated, UserPrincipalName, IPAddress, Country, City, Lat, Lon,
+          UserAgent, AppDisplayName, CorrelationId, SessionId = tostring(SessionLifetimePolicies)
+| order by UserPrincipalName, TimeGenerated asc
+| serialize
+| extend prevTime    = prev(TimeGenerated)
+| extend prevUPN     = prev(UserPrincipalName)
+| extend prevIP      = prev(IPAddress)
+| extend prevCountry = prev(Country)
+| extend prevLat     = prev(Lat)
+| extend prevLon     = prev(Lon)
+| extend prevUA      = prev(UserAgent)
+| extend prevApp     = prev(AppDisplayName)
+| where UserPrincipalName == prevUPN
+| where TimeGenerated - prevTime < window
+| where IPAddress != prevIP
+// Haversine distance approximation (km)
+| extend DistanceKM = round(
+    6371.0 *
+    acos(
+        sin(Lat * pi() / 180) * sin(prevLat * pi() / 180) +
+        cos(Lat * pi() / 180) * cos(prevLat * pi() / 180) *
+        cos((Lon - prevLon) * pi() / 180)
+    ),
+    1
+)
+| where DistanceKM >= minIPDistanceKM or UserAgent != prevUA
+| project
+    UserPrincipalName,
+    EventA_Time = prevTime,    EventA_IP = prevIP, EventA_Country = prevCountry, EventA_UA = prevUA, EventA_App = prevApp,
+    EventB_Time = TimeGenerated, EventB_IP = IPAddress, EventB_Country = Country, EventB_UA = UserAgent, EventB_App = AppDisplayName,
+    TimeDeltaSeconds = (TimeGenerated - prevTime) / 1s,
+    DistanceKM
+| order by EventB_Time desc
+
+// ----------------------------------------------------------------------------
+// Followup queries — for each match, run these to investigate:
+//
+// 1. Has the user added a new MFA method right around the incident time?
+//    AuditLogs
+//    | where TimeGenerated between (datetime(<EventA_Time>) .. datetime(<EventB_Time>) + 1h)
+//    | where OperationName contains "Register" or OperationName contains "security info"
+//    | where TargetResources[0].userPrincipalName == "<UPN>"
+//
+// 2. New OAuth consent grants by the user since EventA?
+//    AuditLogs
+//    | where TimeGenerated >= datetime(<EventA_Time>)
+//    | where OperationName == "Consent to application"
+//    | where InitiatedBy.user.userPrincipalName == "<UPN>"
+//
+// 3. Mailbox forwarding rules created since EventA? (Exchange Online audit)
+//    OfficeActivity
+//    | where TimeGenerated >= datetime(<EventA_Time>)
+//    | where Operation in ("New-InboxRule", "Set-InboxRule")
+//    | where UserId == "<UPN>"
+//
+// 4. Continuous Access Evaluation revocation events for the user
+//    SigninLogs
+//    | where TimeGenerated >= datetime(<EventB_Time>)
+//    | where UserPrincipalName == "<UPN>"
+//    | where ResultType in (50173, 50158)  // session revoked, additional verification required
+// ----------------------------------------------------------------------------
